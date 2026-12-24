@@ -17,23 +17,16 @@ Full details can be gleaned from [build-wine.yml](/.github/workflows/build-wine.
 
 ### Environment variables
 ```
-CC="gcc-9"
-CXX="g++-9"
 LDFLAGS: "-Wl,-O1,--sort-common,--as-needed"
 ```
 
 #### 32-bit parts
 ```
-CROSSCC="i686-w64-mingw32-gcc"
-CROSSCXX="i686-w64-mingw32-g++"
-CFLAGS="-march=x86-64 -msse2 -mfpmath=sse -O2 -ftree-vectorize"
-PKG_CONFIG_PATH: "/usr/lib/x86_64-linux-gnu/pkgconfig"
+i386_CFLAGS="-march=x86-64 -msse2 -mfpmath=sse -O2 -ftree-vectorize"
 ```
 
 #### 64-bit parts
 ```
-CROSSCC="x86_64-w64-mingw32-gcc"
-CROSSCXX="x86_64-w64-mingw32-g++"
 CFLAGS="-march=x86-64 -msse3 -mfpmath=sse -O2 -ftree-vectorize"
 ```
 

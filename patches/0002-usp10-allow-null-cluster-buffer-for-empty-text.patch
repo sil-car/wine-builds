@@ -1,0 +1,18 @@
+usp10: Allow a NULL cluster buffer when there is no text.
+
+FieldWorks calls ScriptShape() with no characters and no cluster buffer. Wine
+returned E_FAIL, which FLEx reports as "Views Layout failed".
+
+diff --git a/dlls/gdi32/uniscribe/usp10.c b/dlls/gdi32/uniscribe/usp10.c
+index 2880a5f..e227e92 100644
+--- a/dlls/gdi32/uniscribe/usp10.c
++++ b/dlls/gdi32/uniscribe/usp10.c
+@@ -3103,7 +3103,7 @@ HRESULT WINAPI ScriptShapeOpenType( HDC hdc, SCRIPT_CACHE *psc,
+ 
+     *pcGlyphs = cChars;
+     if ((hr = init_script_cache(hdc, psc)) != S_OK) return hr;
+-    if (!pwLogClust) return E_FAIL;
++    if (cChars && !pwLogClust) return E_FAIL;
+ 
+     ((ScriptCache *)*psc)->userScript = tagScript;
+     ((ScriptCache *)*psc)->userLang = tagLangSys;

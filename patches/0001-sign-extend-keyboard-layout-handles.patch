@@ -1,0 +1,75 @@
+Sign-extend keyboard layout handles (HKLs).
+
+Windows sign-extends HKLs to 64 bits. Wine zero-extends some of them, such as
+the E001xxxx handle it activates when an input method (IBus, Keyman...) sends
+text. 64-bit .NET Framework apps then crash with OverflowException in
+InputLanguage.get_Culture(). Affects FLEx. Applies to 11.21 up to 12.0-rc3; the input
+method part was introduced in 11.6.
+
+diff --git a/dlls/user32/input.c b/dlls/user32/input.c
+index 051f4e4..1297522 100644
+--- a/dlls/user32/input.c
++++ b/dlls/user32/input.c
+@@ -387,7 +387,7 @@ HKL WINAPI LoadKeyboardLayoutW( const WCHAR *name, UINT flags )
+     FIXME_(keyboard)( "name %s, flags %x, semi-stub!\n", debugstr_w( name ), flags );
+ 
+     tmp = wcstoul( name, NULL, 16 );
+-    if (HIWORD( tmp )) layout = UlongToHandle( tmp );
++    if (HIWORD( tmp )) layout = LongToHandle( tmp );
+     else layout = UlongToHandle( MAKELONG( LOWORD( tmp ), LOWORD( tmp ) ) );
+ 
+     if (!((UINT_PTR)layout >> 28)) id = LOWORD( tmp );
+@@ -405,7 +405,7 @@ HKL WINAPI LoadKeyboardLayoutW( const WCHAR *name, UINT flags )
+         RegCloseKey( hkey );
+     }
+ 
+-    layout = UlongToHandle( MAKELONG( locale, id ) );
++    layout = LongToHandle( MAKELONG( locale, id ) );
+     if ((flags & KLF_ACTIVATE) && NtUserActivateKeyboardLayout( layout, 0 )) return layout;
+ 
+     /* FIXME: semi-stub: returning default layout */
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index df09c34..9cd006c 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1541,12 +1541,12 @@ UINT WINAPI NtUserGetKeyboardLayoutList( INT size, HKL *layouts )
+             NtClose( subkey );
+ 
+             tmp = MAKELONG( LOWORD( layout ), LOWORD( tmp ) );
+-            if (layout == UlongToHandle( tmp )) continue;
++            if (layout == LongToHandle( tmp )) continue;
+ 
+             count++;
+             if (size && layouts)
+             {
+-                layouts[count - 1] = UlongToHandle( tmp );
++                layouts[count - 1] = LongToHandle( tmp );
+                 if (count == size) break;
+             }
+         }
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index 81a8cb2..aa76924 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -69,7 +69,7 @@ static BOOL is_ime_hkl(HKL hkl)
+ 
+ static HKL get_ime_hkl(LCID locale)
+ {
+-    return ULongToHandle(MAKELONG(locale, 0xe001));
++    return LongToHandle(MAKELONG(locale, 0xe001));
+ }
+ 
+ struct layout
+diff --git a/dlls/winex11.drv/xim.c b/dlls/winex11.drv/xim.c
+index e1de83e..6e89b0f 100644
+--- a/dlls/winex11.drv/xim.c
++++ b/dlls/winex11.drv/xim.c
+@@ -105,7 +105,7 @@ static BOOL is_ime_hkl( HKL hkl )
+ 
+ static HKL get_ime_hkl( LCID locale )
+ {
+-    return ULongToHandle( MAKELONG( locale, 0xe001 ) );
++    return LongToHandle( MAKELONG( locale, 0xe001 ) );
+ }
+ 
+ static void activate_ime_hkl( HWND hwnd )

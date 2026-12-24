@@ -1,0 +1,59 @@
+msi: Keep the highest version when components share a target path.
+
+File states were all decided before any file was copied, so on a new install
+the last file extracted won, whatever its version. The FieldWorks 9.3 installer
+ended up with an old, 32-bit Geckofx.
+
+diff --git a/dlls/msi/files.c b/dlls/msi/files.c
+index e7686d0..0a709aa 100644
+--- a/dlls/msi/files.c
++++ b/dlls/msi/files.c
+@@ -398,6 +398,30 @@ static msi_file_state calculate_install_state( MSIPACKAGE *package, MSIFILE *fil
+     return msifs_present;
+ }
+ 
++static BOOL is_scheduled_for_extraction( const MSIFILE *file )
++{
++    return (file->state == msifs_missing || file->state == msifs_overwrite) && file->TargetPath &&
++           file->Version && !msi_is_global_assembly( file->Component );
++}
++
++static BOOL is_superseded_by_other_file( MSIPACKAGE *package, const MSIFILE *file )
++{
++    DWORD ms, ls, other_ms, other_ls;
++    const MSIFILE *other;
++
++    if (!is_scheduled_for_extraction( file )) return FALSE;
++    msi_parse_version_string( file->Version, &ms, &ls );
++
++    LIST_FOR_EACH_ENTRY(other, &package->files, MSIFILE, entry)
++    {
++        if (other == file || !is_scheduled_for_extraction( other )) continue;
++        if (wcsicmp( file->TargetPath, other->TargetPath )) continue;
++        msi_parse_version_string( other->Version, &other_ms, &other_ls );
++        if (other_ms > ms || (other_ms == ms && other_ls > ls)) return TRUE;
++    }
++    return FALSE;
++}
++
+ static void schedule_install_files(MSIPACKAGE *package)
+ {
+     MSIFILE *file;
+@@ -413,6 +437,17 @@ static void schedule_install_files(MSIPACKAGE *package)
+             file->state = msifs_skipped;
+         }
+     }
++
++    /* Several components can install different versions of a file to the same path.
++     * Only extract the highest version, regardless of the installation order. */
++    LIST_FOR_EACH_ENTRY(file, &package->files, MSIFILE, entry)
++    {
++        if (is_superseded_by_other_file( package, file ))
++        {
++            TRACE("keeping %s (higher version scheduled for %s)\n", debugstr_w(file->File), debugstr_w(file->TargetPath));
++            file->state = msifs_present;
++        }
++    }
+ }
+ 
+ static UINT copy_file_attributes( MSIPACKAGE *package, MSIFILE *file, WCHAR *source )

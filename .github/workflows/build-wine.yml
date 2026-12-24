@@ -6,16 +6,16 @@ on:
         description: "The wine version to build; e.g. 9.19"
         required: true
         type: string
+      patchset:
+        description: "Name for this set of patches; leave empty to build without patches"
+        required: false
+        default: "sil1"
+        type: string
 
 env:
   WINE_VER: ${{ inputs.version }}
-  RELEASE_NAME: wine_${{ inputs.version }}
-  # CC: "gcc-9"
-  # CXX: "g++-9"
-  # CROSSCC_X32: "i686-w64-mingw32-gcc"
-  # CROSSCXX_X32: "i686-w64-mingw32-g++"
-  # CROSSCC_X64: "x86_64-w64-mingw32-gcc"
-  # CROSSCXX_X64: "x86_64-w64-mingw32-g++"
+  PATCHSET: ${{ inputs.patchset }}
+  RELEASE_NAME: wine_${{ inputs.version }}${{ inputs.patchset && format('-{0}', inputs.patchset) || '' }}
   CFLAGS: "-march=x86-64 -msse3 -mfpmath=sse -O2 -ftree-vectorize"  # host (x86_64 unix)
   CXXFLAGS: "-march=x86-64 -msse3 -mfpmath=sse -O2 -ftree-vectorize"
   i386_CFLAGS: "-march=x86-64 -msse2 -mfpmath=sse -O2 -ftree-vectorize"
@@ -26,9 +26,7 @@ env:
   CROSSLDFLAGS: "-Wl,-O1,--sort-common,--as-needed"
   WINE_CONFIG: "--without-capi --without-coreaudio --without-gphoto --without-gssapi --without-inotify --without-krb5 --without-oss --without-pcap --without-pcsclite --without-sane --disable-winemenubuilder --disable-win16 --disable-tests --enable-archs=i386,x86_64"
   DEV_PKGS: "libavcodec-dev libcups2-dev libdbus-1-dev libfontconfig-dev libfreetype6-dev libgcrypt20-dev gettext libgettextpo-dev libgnutls28-dev libgstreamer-plugins-base1.0-dev libjxr-dev liblcms2-dev opencl-headers libopengl-dev libpulse-dev libudev-dev libunwind-dev libusb-1.0-0-dev libv4l-dev libvulkan-dev libwayland-bin libwayland-dev libxcb-xkb-dev libxcomposite-dev libxcursor-dev libxi-dev libxkbregistry-dev libxpresent-dev libxrandr-dev"
-  # FOCAL_MISSING_PKGS: "libxkbregistry-dev"
   BUILD_PKGS: "bison flex g++ g++-mingw-w64 gcc gcc-mingw-w64 pkgconf"
-  # PKG_CONFIG_PATH: "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 
 jobs:
   build:
@@ -43,6 +41,19 @@ jobs:
           repository: wine-mirror/wine
           ref: wine-${{ env.WINE_VER }}
           fetch-depth: 1
+      - name: get patches
+        if: env.PATCHSET != ''
+        uses: actions/checkout@v4
+        with:
+          path: wine-builds
+      - name: apply patches
+        if: env.PATCHSET != ''
+        run: |
+          # Stops the build if any patch doesn't apply cleanly.
+          for p in wine-builds/patches/*.patch; do
+            echo "Applying $p"
+            git apply --verbose "$p"
+          done
       - name: wine-prep
         id: wine-prep
         run: |
@@ -56,6 +67,8 @@ jobs:
         run: |
           mkdir -p build && cd build
           $GITHUB_WORKSPACE/configure $WINE_CONFIG --prefix=$WINE_OUTPUT_DIR
+          # List features that were left out because a library was missing.
+          grep 'configure:.*WARNING\|not found' config.log | sort -u > missing-features.log || true
           make && make install-lib
           find $WINE_OUTPUT_DIR -type f | sort > $GITHUB_WORKSPACE/filelist.log
       - name: Upload logs
@@ -68,7 +81,6 @@ jobs:
       - name: Clean up release files
         run: |
           rm -rf "$WINE_OUTPUT_DIR/share/man"
-          # rm -f "$WINE_OUTPUT_DIR/bin/wine-preloader"
           ln -sf wine "$WINE_OUTPUT_DIR/bin/wine64"
           cd $GITHUB_WORKSPACE
           XZ_OPT=-T0 tar -C "$GITHUB_WORKSPACE" -cJf "$RELEASE_FILE" "$RELEASE_NAME"
@@ -95,4 +107,5 @@ jobs:
       with:
         tag_name: ${{ env.RELEASE_NAME }}
         draft: true
+        prerelease: ${{ contains(inputs.version, '-rc') }}
         files: ${{ env.RELEASE_NAME }}*.tar.xz
