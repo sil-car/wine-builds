@@ -16,6 +16,15 @@ env:
   WINE_VER: ${{ inputs.version }}
   PATCHSET: ${{ inputs.patchset }}
   RELEASE_NAME: wine_${{ inputs.version }}${{ inputs.patchset && format('-{0}', inputs.patchset) || '' }}
+  # Reuse compiled files from earlier builds (see the ccache steps below).
+  CC: "ccache gcc"
+  CXX: "ccache g++"
+  i386_CC: "ccache i686-w64-mingw32-gcc"
+  i386_CXX: "ccache i686-w64-mingw32-g++"
+  x86_64_CC: "ccache x86_64-w64-mingw32-gcc"
+  x86_64_CXX: "ccache x86_64-w64-mingw32-g++"
+  CCACHE_MAXSIZE: "2G"
+  CCACHE_COMPILERCHECK: "content"
   CFLAGS: "-march=x86-64 -msse3 -mfpmath=sse -O2 -ftree-vectorize"  # host (x86_64 unix)
   CXXFLAGS: "-march=x86-64 -msse3 -mfpmath=sse -O2 -ftree-vectorize"
   i386_CFLAGS: "-march=x86-64 -msse2 -mfpmath=sse -O2 -ftree-vectorize"
@@ -26,11 +35,12 @@ env:
   CROSSLDFLAGS: "-Wl,-O1,--sort-common,--as-needed"
   WINE_CONFIG: "--without-capi --without-coreaudio --without-gphoto --without-gssapi --without-inotify --without-krb5 --without-oss --without-pcap --without-pcsclite --without-sane --disable-winemenubuilder --disable-win16 --disable-tests --enable-archs=i386,x86_64"
   DEV_PKGS: "libavcodec-dev libcups2-dev libdbus-1-dev libfontconfig-dev libfreetype6-dev libgcrypt20-dev gettext libgettextpo-dev libgnutls28-dev libgstreamer-plugins-base1.0-dev libjxr-dev liblcms2-dev opencl-headers libopengl-dev libpulse-dev libudev-dev libunwind-dev libusb-1.0-0-dev libv4l-dev libvulkan-dev libwayland-bin libwayland-dev libxcb-xkb-dev libxcomposite-dev libxcursor-dev libxi-dev libxkbregistry-dev libxpresent-dev libxrandr-dev"
-  BUILD_PKGS: "bison flex g++ g++-mingw-w64 gcc gcc-mingw-w64 pkgconf"
+  BUILD_PKGS: "bison ccache flex g++ g++-mingw-w64 gcc gcc-mingw-w64 pkgconf"
 
 jobs:
   build:
     strategy:
+      fail-fast: false  # let the other builds finish and save their caches
       matrix:
         release: [22.04, 24.04, 26.04]
     runs-on: ubuntu-${{ matrix.release }}
@@ -60,8 +70,15 @@ jobs:
           echo "RELEASE_FILE=$RELEASE_NAME+${{ matrix.release }}.tar.xz" >> "$GITHUB_ENV"
           echo WINE_OUTPUT_DIR=$GITHUB_WORKSPACE/$RELEASE_NAME >> "$GITHUB_ENV"
           echo MAKEFLAGS="-j$(($(nproc) + 1))" >> "$GITHUB_ENV"
+          echo CCACHE_DIR=$GITHUB_WORKSPACE/.ccache >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get --yes install $BUILD_PKGS $DEV_PKGS
+      - name: restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.release }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.release }}-
       - name: build wine
         id: wine
         run: |
@@ -71,6 +88,13 @@ jobs:
           grep 'configure:.*WARNING\|not found' config.log | sort -u > missing-features.log || true
           make && make install-lib
           find $WINE_OUTPUT_DIR -type f | sort > $GITHUB_WORKSPACE/filelist.log
+          ccache -s
+      - name: save ccache
+        if: '!cancelled()'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.release }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload logs
         if: '!cancelled()'
         uses: actions/upload-artifact@v4
