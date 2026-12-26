@@ -67,7 +67,7 @@ jobs:
       - name: wine-prep
         id: wine-prep
         run: |
-          echo "RELEASE_FILE=$RELEASE_NAME+${{ matrix.release }}.tar.xz" >> "$GITHUB_ENV"
+          echo "RELEASE_FILE=$RELEASE_NAME-ubuntu${{ matrix.release }}.tar.xz" >> "$GITHUB_ENV"
           echo WINE_OUTPUT_DIR=$GITHUB_WORKSPACE/$RELEASE_NAME >> "$GITHUB_ENV"
           echo MAKEFLAGS="-j$(($(nproc) + 1))" >> "$GITHUB_ENV"
           echo CCACHE_DIR=$GITHUB_WORKSPACE/.ccache >> "$GITHUB_ENV"
