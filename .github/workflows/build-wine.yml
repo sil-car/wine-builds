@@ -9,7 +9,7 @@ on:
       patchset:
         description: "Name for this set of patches; leave empty to build without patches"
         required: false
-        default: "sil1"
+        default: "sil2"
         type: string
 
 env:

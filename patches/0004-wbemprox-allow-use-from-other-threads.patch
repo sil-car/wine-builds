@@ -1,0 +1,159 @@
+wbemprox: Allow WMI objects to be used from other threads.
+
+Aggregate the free-threaded marshaler, so that IWbemServices, its enumerators
+and class objects can be passed between COM apartments. .NET Framework's
+System.Management connects in a multithreaded apartment; when it is then used
+from a UI thread, every query fails with E_NOINTERFACE, which .NET reports as
+"InvalidCastException: Specified cast is not valid". Affects FLEx Bridge
+("Get Project from Colleague"). Written against 12.0-rc3.
+
+diff --git a/dlls/wbemprox/class.c b/dlls/wbemprox/class.c
+index b1e5794..0b85413 100644
+--- a/dlls/wbemprox/class.c
++++ b/dlls/wbemprox/class.c
+@@ -33,6 +33,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(wbemprox);
+ struct enum_class_object
+ {
+     IEnumWbemClassObject IEnumWbemClassObject_iface;
++    IUnknown *marshal;
+     LONG refs;
+     struct query *query;
+     UINT index;
+@@ -61,6 +62,7 @@ static ULONG WINAPI enum_class_object_Release(
+     {
+         TRACE("destroying %p\n", ec);
+         release_query( ec->query );
++        IUnknown_Release( ec->marshal );
+         free( ec );
+     }
+     return refs;
+@@ -80,6 +82,10 @@ static HRESULT WINAPI enum_class_object_QueryInterface(
+     {
+         *ppvObject = &ec->IEnumWbemClassObject_iface;
+     }
++    else if (IsEqualGUID( riid, &IID_IMarshal ))
++    {
++        return IUnknown_QueryInterface( ec->marshal, riid, ppvObject );
++    }
+     else if ( IsEqualGUID( riid, &IID_IClientSecurity ) )
+     {
+         *ppvObject = &client_security;
+@@ -202,6 +208,7 @@ static const IEnumWbemClassObjectVtbl enum_class_object_vtbl =
+ HRESULT EnumWbemClassObject_create( struct query *query, LPVOID *ppObj )
+ {
+     struct enum_class_object *ec;
++    HRESULT hr;
+ 
+     TRACE("%p\n", ppObj);
+ 
+@@ -209,6 +216,11 @@ HRESULT EnumWbemClassObject_create( struct query *query, LPVOID *ppObj )
+ 
+     ec->IEnumWbemClassObject_iface.lpVtbl = &enum_class_object_vtbl;
+     ec->refs  = 1;
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler( (IUnknown *)&ec->IEnumWbemClassObject_iface, &ec->marshal )))
++    {
++        free( ec );
++        return hr;
++    }
+     ec->query = addref_query( query );
+     ec->index = 0;
+     ec->ns = query->ns;
+@@ -273,6 +285,7 @@ static void destroy_record( struct record *record )
+ struct class_object
+ {
+     IWbemClassObject IWbemClassObject_iface;
++    IUnknown *marshal;
+     LONG refs;
+     WCHAR *name;
+     IEnumWbemClassObject *iter;
+@@ -308,6 +321,7 @@ static ULONG WINAPI class_object_Release(
+         if (co->iter) IEnumWbemClassObject_Release( co->iter );
+         destroy_record( co->record );
+         free( co->name );
++        IUnknown_Release( co->marshal );
+         free( co );
+     }
+     return refs;
+@@ -327,6 +341,10 @@ static HRESULT WINAPI class_object_QueryInterface(
+     {
+         *ppvObject = &co->IWbemClassObject_iface;
+     }
++    else if (IsEqualGUID( riid, &IID_IMarshal ))
++    {
++        return IUnknown_QueryInterface( co->marshal, riid, ppvObject );
++    }
+     else if (IsEqualGUID( riid, &IID_IClientSecurity ))
+     {
+         *ppvObject = &client_security;
+@@ -1088,6 +1106,7 @@ HRESULT create_class_object( enum wbm_namespace ns, const WCHAR *name, IEnumWbem
+                              struct record *record, IWbemClassObject **obj )
+ {
+     struct class_object *co;
++    HRESULT hr;
+ 
+     TRACE("%s, %p\n", debugstr_w(name), obj);
+ 
+@@ -1101,6 +1120,12 @@ HRESULT create_class_object( enum wbm_namespace ns, const WCHAR *name, IEnumWbem
+         free( co );
+         return E_OUTOFMEMORY;
+     }
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler( (IUnknown *)&co->IWbemClassObject_iface, &co->marshal )))
++    {
++        free( co->name );
++        free( co );
++        return hr;
++    }
+     co->iter           = iter;
+     co->index          = index;
+     co->index_method   = 0;
+diff --git a/dlls/wbemprox/services.c b/dlls/wbemprox/services.c
+index 3b74588..d7080e9 100644
+--- a/dlls/wbemprox/services.c
++++ b/dlls/wbemprox/services.c
+@@ -208,6 +208,7 @@ static HRESULT queue_async( struct async_header *async )
+ struct wbem_services
+ {
+     IWbemServices IWbemServices_iface;
++    IUnknown *marshal;
+     LONG refs;
+     CRITICAL_SECTION cs;
+     enum wbm_namespace ns;
+@@ -248,6 +249,7 @@ static ULONG WINAPI wbem_services_Release(
+         DeleteCriticalSection( &ws->cs );
+         if (ws->context)
+             IWbemContext_Release( ws->context );
++        IUnknown_Release( ws->marshal );
+         free( ws );
+     }
+     return refs;
+@@ -267,6 +269,10 @@ static HRESULT WINAPI wbem_services_QueryInterface(
+     {
+         *ppvObject = &ws->IWbemServices_iface;
+     }
++    else if (IsEqualGUID( riid, &IID_IMarshal ))
++    {
++        return IUnknown_QueryInterface( ws->marshal, riid, ppvObject );
++    }
+     else if ( IsEqualGUID( riid, &IID_IClientSecurity ) )
+     {
+         *ppvObject = &client_security;
+@@ -981,6 +987,7 @@ HRESULT WbemServices_create( const WCHAR *namespace, IWbemContext *context, LPVO
+ {
+     struct wbem_services *ws;
+     enum wbm_namespace ns;
++    HRESULT hr;
+ 
+     TRACE("namespace %s, context %p, ppObj %p.\n", debugstr_w(namespace), context, ppObj);
+ 
+@@ -994,6 +1001,11 @@ HRESULT WbemServices_create( const WCHAR *namespace, IWbemContext *context, LPVO
+     ws->IWbemServices_iface.lpVtbl = &wbem_services_vtbl;
+     ws->refs      = 1;
+     ws->ns        = ns;
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler( (IUnknown *)&ws->IWbemServices_iface, &ws->marshal )))
++    {
++        free( ws );
++        return hr;
++    }
+     InitializeCriticalSectionEx( &ws->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
+     ws->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": wbemprox_services.cs");
+     if (context)

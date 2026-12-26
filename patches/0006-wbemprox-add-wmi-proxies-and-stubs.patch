@@ -1,0 +1,159 @@
+wbemprox: Add proxies and stubs for the WMI interfaces.
+
+.NET Framework wraps IWbemServices in its own object, which relies on standard
+marshaling. Without a registered proxy, using System.Management from a UI thread
+fails with "InvalidCastException: Specified cast is not valid". Also mark the
+optional output parameters of IWbemServices as optional. Affects FLEx Bridge
+("Get Project from Colleague"). Existing prefixes need wbemprox.dll to be
+registered again with regsvr32. Written against 12.0-rc3.
+
+diff --git a/dlls/wbemprox/Makefile.in b/dlls/wbemprox/Makefile.in
+index 3abfac8..5c4189b 100644
+--- a/dlls/wbemprox/Makefile.in
++++ b/dlls/wbemprox/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = wbemprox.dll
+-IMPORTS   = winspool version iphlpapi setupapi oleaut32 ole32 advapi32 user32 gdi32 ws2_32
++IMPORTS   = winspool version iphlpapi setupapi uuid oleaut32 ole32 rpcrt4 advapi32 user32 gdi32 ws2_32
+ 
+ SOURCES = \
+ 	builtin.c \
+@@ -16,4 +16,7 @@ SOURCES = \
+ 	table.c \
+ 	wbemlocator.c \
+ 	wbemprox.idl \
++	wbemprox_wbemcli.idl \
+ 	wql.y
++
++dlldata_EXTRADEFS = -DENTRY_PREFIX=WBEMPS_ -DPROXY_DELEGATION -DPROXY_CLSID=CLSID_PSFactoryBuffer
+diff --git a/dlls/wbemprox/main.c b/dlls/wbemprox/main.c
+index 97f859b..5412671 100644
+--- a/dlls/wbemprox/main.c
++++ b/dlls/wbemprox/main.c
+@@ -122,6 +122,11 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+     return TRUE;
+ }
+ 
++/* matches wbemprox_wbemcli.idl */
++const CLSID CLSID_PSFactoryBuffer = {0xd68af00a,0x29cb,0x43fa,{0x85,0x04,0xce,0x99,0xa9,0x96,0xd9,0xea}};
++
++extern HRESULT WINAPI WBEMPS_DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv );
++
+ HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv )
+ {
+     IClassFactory *cf = NULL;
+@@ -137,6 +142,6 @@ HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv )
+     {
+        cf = &wbem_context_cf.IClassFactory_iface;
+     }
+-    if (!cf) return CLASS_E_CLASSNOTAVAILABLE;
++    if (!cf) return WBEMPS_DllGetClassObject( rclsid, iid, ppv );
+     return IClassFactory_QueryInterface( cf, iid, ppv );
+ }
+diff --git a/dlls/wbemprox/wbemprox_wbemcli.idl b/dlls/wbemprox/wbemprox_wbemcli.idl
+new file mode 100644
+index 0000000..430f6be
+--- /dev/null
++++ b/dlls/wbemprox/wbemprox_wbemcli.idl
+@@ -0,0 +1,28 @@
++/*
++ * Proxies and stubs for the WMI interfaces
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep proxy
++#pragma makedep register
++
++#include "wbemcli.idl"
++
++[
++    threading(both),
++    uuid(d68af00a-29cb-43fa-8504-ce99a996d9ea)
++]
++coclass PSFactoryBuffer { interface IPSFactoryBuffer; }
+diff --git a/include/wbemcli.idl b/include/wbemcli.idl
+index f5c7f1b..bbcb2e8 100644
+--- a/include/wbemcli.idl
++++ b/include/wbemcli.idl
+@@ -393,8 +393,8 @@ interface IWbemServices : IUnknown
+         [in] const BSTR strNamespace,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemServices **ppWorkingNamespace,
+-        [out] IWbemCallResult **ppResult);
++        [in, out, unique] IWbemServices **ppWorkingNamespace,
++        [in, out, unique] IWbemCallResult **ppResult);
+ 
+     HRESULT CancelAsyncCall(
+         [in] IWbemObjectSink *pSink);
+@@ -407,8 +407,8 @@ interface IWbemServices : IUnknown
+         [in] const BSTR strObjectPath,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemClassObject **ppObject,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemClassObject **ppObject,
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT GetObjectAsync(
+         [in] const BSTR strObjectPath,
+@@ -420,7 +420,7 @@ interface IWbemServices : IUnknown
+         [in] IWbemClassObject *pObject,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT PutClassAsync(
+         [in] IWbemClassObject *pObject,
+@@ -432,7 +432,7 @@ interface IWbemServices : IUnknown
+         [in] const BSTR strClass,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT DeleteClassAsync(
+         [in] const BSTR strClass,
+@@ -456,7 +456,7 @@ interface IWbemServices : IUnknown
+         [in] IWbemClassObject *pInst,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT PutInstanceAsync(
+         [in] IWbemClassObject *pInst,
+@@ -468,7 +468,7 @@ interface IWbemServices : IUnknown
+         [in] const BSTR strObjectPath,
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT DeleteInstanceAsync(
+         [in] const BSTR strObjectPath,
+@@ -522,8 +522,8 @@ interface IWbemServices : IUnknown
+         [in] long lFlags,
+         [in] IWbemContext *pCtx,
+         [in] IWbemClassObject *pInParams,
+-        [out] IWbemClassObject **ppOutParams,
+-        [out] IWbemCallResult **ppCallResult);
++        [in, out, unique] IWbemClassObject **ppOutParams,
++        [in, out, unique] IWbemCallResult **ppCallResult);
+ 
+     HRESULT ExecMethodAsync(
+         [in] const BSTR strObjectPath,

@@ -1,0 +1,79 @@
+combase: Fix context callbacks and security blankets for in-process proxies.
+
+- IContextCallback::ContextCallback() started remoting only for the calling
+  apartment. If nothing had been marshaled from the target yet, the call failed
+  with RPC_S_SERVER_UNAVAILABLE. Limited to the multithreaded apartment.
+- IClientSecurity QueryBlanket() and SetBlanket() returned E_NOTIMPL on
+  proxies. Authentication has no meaning inside one process, so succeed there.
+
+Needed by .NET Framework's System.Management on UI threads (FLEx Bridge).
+Written against 12.0-rc3.
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 94e256f..13bd3e2 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -2600,7 +2600,7 @@ static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *
+     struct thread_context *context = impl_from_IContextCallback(iface);
+     IObjContext *current_context;
+     XAptCallback apt_callback;
+-    struct apartment *apt;
++    struct apartment *apt, *target;
+     STDOBJREF stdobjref;
+     OXID_INFO oxid_info;
+     IRundown *rundown;
+@@ -2655,6 +2655,13 @@ static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *
+         return hr;
+     }
+ 
++    /* Make sure that the target apartment is able to receive the call. */
++    if ((target = apartment_findfromoxid(context->oxid)))
++    {
++        if (target->multi_threaded) rpc_start_remoting(target);
++        apartment_release(target);
++    }
++
+     hr = rpc_resolve_oxid(context->oxid, &oxid_info);
+     if (SUCCEEDED(hr))
+     {
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index 6e3d35c..738c2b2 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -1361,7 +1361,10 @@ static HRESULT WINAPI ProxyCliSec_QueryBlanket(IClientSecurity *iface,
+                                                void **pAuthInfo,
+                                                DWORD *pCapabilities)
+ {
+-    FIXME("(%p, %p, %p, %p, %p, %p, %p, %p): stub\n", pProxy, pAuthnSvc,
++    struct proxy_manager *This = impl_from_IClientSecurity(iface);
++    BOOL inproc = This->dest_context == MSHCTX_INPROC || This->dest_context == MSHCTX_CROSSCTX;
++
++    if (!inproc) FIXME("(%p, %p, %p, %p, %p, %p, %p, %p): stub\n", pProxy, pAuthnSvc,
+           pAuthzSvc, ppServerPrincName, pAuthnLevel, pImpLevel, pAuthInfo,
+           pCapabilities);
+ 
+@@ -1380,7 +1383,7 @@ static HRESULT WINAPI ProxyCliSec_QueryBlanket(IClientSecurity *iface,
+     if (pCapabilities)
+         *pCapabilities = EOAC_NONE;
+ 
+-    return E_NOTIMPL;
++    return inproc ? S_OK : E_NOTIMPL;
+ }
+ 
+ static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
+@@ -1391,6 +1394,15 @@ static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
+                                              void *pAuthInfo,
+                                              DWORD Capabilities)
+ {
++    struct proxy_manager *This = impl_from_IClientSecurity(iface);
++
++    /* Authentication doesn't matter for calls that stay inside the process. */
++    if (This->dest_context == MSHCTX_INPROC || This->dest_context == MSHCTX_CROSSCTX)
++    {
++        TRACE("ignoring blanket for in-process proxy %p\n", This);
++        return S_OK;
++    }
++
+     FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: stub\n", pProxy, AuthnSvc, AuthzSvc,
+           pServerPrincName == COLE_DEFAULT_PRINCIPAL ? "<default principal>" : debugstr_w(pServerPrincName),
+           AuthnLevel, ImpLevel, pAuthInfo, Capabilities);
